@@ -468,8 +468,10 @@ A release's `CITATION.cff` names its own version — that is the part that must 
 
 In this order, in one sitting:
 
-1. Set `CITATION.cff`'s `version` to the new release, before anything is tagged (the v1.0.3 row
-   says why).
+1. Set `CITATION.cff`'s `version` and `date-released` to the new release, before anything is
+   tagged (the v1.0.3 row says why), and add its `## vX.Y.Z (YYYY-MM-DD): Headline` section at
+   the top of `CHANGELOG.md`, answering its four questions. `./selftest.sh` is red until the
+   notes exist.
 2. **Re-derive the team-safe copy** from vibeOS's published head: fetch, check out
    `origin/main`, then `python3 init/gates_init.py derive <that checkout>`. It refuses a
    checkout that is not clean, not from `chiibitsu/vibeOS`, or not at `origin/main`, and it
@@ -479,8 +481,12 @@ In this order, in one sitting:
    one commit. It labels the callers' pins with step 1's version. Read the diff of
    `init/release/` for anything the shape checks cannot see (people's and clients' names,
    products), and confirm `PROTOCOL` names the version `chiibitsu/vibeOS:docs/02` declares.
-3. Run `./selftest.sh .` and `python3 init/gates_init.py --selftest`; merge; tag; add the row
-   below.
+3. Run `./selftest.sh .` and `python3 init/gates_init.py --selftest`; merge; tag the merged
+   commit (`git tag -a vX.Y.Z -m vX.Y.Z <sha> && git push origin vX.Y.Z`); add the row below.
+   Pushing the tag runs `.github/workflows/release.yml`, which creates the GitHub release from
+   that `CHANGELOG.md` section and adds the commit SHA to pin. It refuses to publish if
+   `CITATION.cff` does not name the tag. To rewrite an existing release's notes, run the
+   `release` workflow by hand from the Actions tab with its tag.
 4. **There is no template repo to re-instantiate** (the founder's ruling, 2026-11-25: no blank
    template; a new repo is made empty and `init` is run in it). Every repo moves when a
    session runs `init` from the new release, at the SHA the founder states for the bump (the
