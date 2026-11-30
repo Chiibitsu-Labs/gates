@@ -135,6 +135,183 @@ trees must make the gate go red **with** an UNKNOWN line and **without** a FAIL 
 requiring the red would be satisfied by a gate that invented a violation instead — which
 sends someone hunting for a bug in their code rather than a blind spot in the gate.
 
+## Standing orders: `gates init` and the version check
+
+`init/gates_init.py` writes a repo's standing orders and keeps them at the protocol version
+this release carries (vibeOS's repo-bootstrap spec, slice 2). It writes seven files:
+`CLAUDE.md`, `AGENTS.md`, `REVIEW.md`, and the four callers `tier1.yml`, `review.yml`,
+`security.yml` and `session-links-edited.yml` in the repo's workflows directory. Where the repo has no
+`scripts/gates/required-files.txt`, it writes that too, listing the three standing-orders files and each of
+those four callers that is there after the run: the
+required-files gate is red on a repo without a manifest, so a fresh repo would fail Tier 1
+on its first run. A manifest the repo already has is never edited. The one other change it
+makes is to move the gates pin lines in a workflow that already calls this toolkit, and
+nothing else in that file. It never touches a `.gitignore`, a hook, a README or a board, never writes through a
+symlink or a hard link, and never commits or pushes.
+
+```sh
+git clone https://github.com/Chiibitsu-Labs/gates && git -C gates checkout <sha>   # a full clone
+git -C gates rev-parse HEAD                       # must print <sha>
+python3 gates/init/gates_init.py init /path/to/repo --sha <sha>
+```
+
+**A brand-new repo, measured on the first real one (2026-11-25; the `project:` line re-measured for v1.3.2).** Three things are true of
+the first pull request in a repo init has just been run in, and none is a fault to fix
+there:
+
+- The repo needs one commit on its default branch first, or the pull request has no base. A
+  README is enough.
+- The review caller reports `UNKNOWN [review] no REVIEW.md at the base revision` and fails.
+  The reviewer reads its policy from the base revision, never from the pull request, and the
+  base of a repo's first pull request cannot hold one yet. It runs from the second pull
+  request on. The reviewer is never a required check. Measured 2026-11-27 on a test repo:
+  putting `REVIEW.md` on the base does not turn it green on the first pull request. The
+  review action then refuses to run because `review.yml` differs from the default branch's
+  copy (it has none yet), the step is skipped, and the job still says UNKNOWN. Whether
+  both files already on the default branch would make a first pull request green is not
+  measured here.
+- The Tier 1 caller's `project:` job ("Project gates") is the template's placeholder for your
+  stack. With no `package.json` at the repo root, and none in its history, it **skips green,
+  out loud** (a notice and a step summary), and it gates nothing until the steps are swapped
+  for the repo's own (its header's step 4). A repo that had a `package.json` and dropped it is
+  red, not a skip; this is how it keeps a deleted manifest from reading as a pass.
+
+**Which SHA, and which code runs.** The script is chosen by the checkout you are about to
+trust, so the SHA comes from one of two places only: the Tier 1 caller's `gates_ref` as it
+reads on the repo's **default branch** (never the working branch, which the change in hand
+can edit), or a SHA the founder states for a bump. Confirm `git rev-parse HEAD` before
+running. init refuses to run unless `--sha` equals its own checkout's `HEAD` and that
+checkout has no local changes, untracked files or files hidden from `git status`
+(skip-worktree, assume-unchanged), is a full clone, not a shallow one, and carries the
+release tag its callers are labelled with at `HEAD`. That catches a wrong clone; it cannot
+vouch for itself, so the `rev-parse` you ran is the check that counts. The older "How to
+call it" section below describes wiring a caller by hand from the Releases table; in a repo
+that carries these standing orders, the two sources above govern, and the callers init
+writes say so in their first lines.
+
+**One rule for every match: detect wide, accept narrow, refuse the rest.** A line is
+*detected* by a loose test and *accepted* only in the one exact form init itself writes.
+Detected and not accepted is refused by init and red in the check, so a spelling init can
+see is never guessed at. Two shapes it cannot see by reading lines are under Known gaps.
+
+- **Standing-orders files** carry one template-owned region between
+  `<!-- gates:template-owned:begin -->` and `<!-- gates:template-owned:end -->`, each alone
+  on its line at column 0. init rewrites the region and keeps every byte outside it, in the
+  file's own line ending. Any line that carries the marker text in another way (indented,
+  with other text, with trailing spaces) is refused, and so is a file with no region, more
+  than one marker of either kind, the end before the begin, a marker in a fenced block,
+  mixed line endings, a line break that is neither LF nor CRLF, or bytes that are not UTF-8.
+  A fence run above the begin marker that is not a plain fence line (after a list marker, in
+  prose, indented four or more, or inside an HTML comment) is refused too: a Markdown
+  renderer may read it differently, and init does not guess. The same goes for the Protocol
+  version line: at most one, readable, inside the region. One it cannot read, a second one,
+  or one outside the region is refused, and a rewritten file keeps its permission bits.
+  The check reads a file that has a region the way init does, so it is red on whatever init
+  refuses there: the file itself (a symlink, mixed line endings), its region, or a marker
+  outside it. It reads every workflow file the same way. A file with no region at
+  all is the one exception, below.
+- **A file with no region is not adopted, and a repo that reads the standing orders live is
+  not handled.** Both are refused with a message. Adoption and the live-read case are a
+  later slice's (the founder's ruling on this pull request; vibeOS repo-bootstrap spec, open
+  item 1). Until that slice, such a repo cannot move its pin to a release that carries the
+  check without going red.
+- **Callers.** init detects any line that carries this toolkit's workflow path (its old
+  name included, in any letter case), and any `gates_ref` key in a file that has one. It
+  accepts exactly `uses: Chiibitsu-Labs/gates/.github/workflows/gates.yml@<40-hex SHA>`
+  (or `review.yml`) and `gates_ref: <40-hex SHA>`, each alone on its line, unquoted, with
+  any trailing comment. A quoted or spaced key, a flow mapping, a tag or branch pin, another
+  letter case, a lookalike owner, a commented-out call, or a `gates_ref` key behind an
+  anchor or a tag is detected, not accepted, and stops the run: fix the line by hand first,
+  keeping the commit it names. Each gates call needs exactly one `gates_ref` of its own:
+  a direct child of a `with:` key in the same job, below its `uses:` line. A call without
+  one, or a `gates_ref` anywhere else (another job, another key, above the `uses:` line),
+  stops the run and is red in the check.
+  The security caller is read the same way.
+- **When a pin moves:** to the SHA of the checkout init runs from, and only forward. An
+  accepted pin moves only if that checkout's history contains it; a newer or unknown pin, or
+  a marker ahead of this release, stops the run. Each pin line gets this release's version
+  label in place of whatever comment it had ("relabelled" when the SHA was already current).
+- **Callers that already exist:** only their pin lines change; their bodies are the repo's
+  (the `project:` job is meant to be edited). A one-file caller in this repo's
+  `caller-template.yml` shape is found and moved; no second caller is added beside it. A
+  `tier1.yml` or `review.yml` of the repo's own that does not call the toolkit stops the run.
+- **The security caller** is written only when no workflow calls
+  `Chiibitsu-Labs/security-checks` and no `security.yml` exists. init never rewrites that
+  pin (its `# main` hint is for Renovate), and a fresh one still needs its header's step 1.
+  A `security.yml` of the repo's own is left alone, and init says it wrote no security caller.
+- **The edited-PR session-link caller** (`session-links-edited.yml`) is written only when no file
+  is at that path, in a new repo and in one an earlier release set up. It exists because the Tier 1
+  caller's `session-links:` job never runs when a pull request is edited: a session link pasted into
+  the title or description after the last push goes unread, on a public repo. This workflow runs
+  the same job on `edited`, under its own job name, and the Tier 1 caller's header points at it. It
+  carries no pin, so a later release moves nothing in it, and init never rewrites one that is
+  there, whatever its body (it says so). It is not added to a manifest the repo already has: that file
+  is the repo's own, so add the path there yourself if the required-files gate should guard it, and
+  init says so when it writes the file into such a repo. Do not mark its job required in branch
+  protection: it runs only on an edit, so a pull request never edited would wait for it. The check does not ask for
+  the file; a repo that moves its pin without running init is already red on its markers.
+  **A repo an earlier release set up gets it by running init again, from a release that carries
+  `init/release/session-links-edited-ci.yml`, at the SHA the founder states:** init adds the one new file, moves the
+  pins, and changes nothing else it does not own. Its body is a copy of the Tier 1 job, so a later fix to
+  that job does not reach a copy a repo already has; replace the file by hand then.
+- **All or nothing:** any refusal in any file stops the run before a write. Writes go to
+  new, randomly named temporary files first and are then moved into place; if a move fails, init names the files
+  it had already moved, never "nothing was written". TARGET must be an existing directory.
+
+**The check** runs in `gates.yml` after the gates: its `--selftest` first, then `check` on
+your tree. It is red, with expected, found and either the paragraph to read or the words
+"fix by hand" where init cannot repair it, for a missing or
+unreadable file among the three, a line break that is neither LF nor CRLF, a missing,
+unreadable or duplicated marker (two on one line count as two), a marker behind
+or ahead of the release, the three files split between versions, a toolkit or security line
+that is not in init's form, a missing gates, `gates_ref` or review pin, a gates call without
+its `gates_ref`, or the pins disagreeing. It asserts the markers and the pins, never the
+body: a current marker on a stale body is a reviewer's finding. It reads the expected
+version from its own checkout, which in CI is the pinned release. **A pin bump across a
+protocol version is red on its own PR** (Renovate's included): the new release's check finds
+the old markers, and the fix is `init` from the new release at a SHA the founder states, in
+that same PR. **One repo is exempt: this one** (the founder's ruling, 2026-11-24). The
+toolkit is not a repo instantiated from itself: it has no `CLAUDE.md` or `AGENTS.md`, its
+`REVIEW.md` is its own reviewer bar, and its `review.yml` is the reusable workflow, not a
+caller. `gates.yml` skips the check, and only the check, when `github.repository` is
+`Chiibitsu-Labs/gates`, and says so in the log (`EXEMPT [standing-orders]`) and as an
+annotation; the script's selftest still runs. A fork under another name is not exempt.
+
+**Every refusal and every red is named** in `REFUSALS` and `REDS` in the script. Its
+`--selftest` fails unless each one fired at least once during the run and the two lists
+match the code by name, in both directions. That proves each one can happen, and catches a
+refusal added without any case. It does not prove every condition inside every guard: the
+cases cover what their ok-lines say and no more.
+
+**The team-safe copy.** This repository is public, so it never carries vibeOS's own
+`chiibitsu/vibeOS:templates/claude-md.md`. `init/release/` holds a copy derived from vibeOS's
+templates by `gates_init.py derive <vibeOS checkout>`: targeted edits, each asserted to
+match, then shape checks over the result. No edit and no check spells out a private string:
+each finds its text by structure, and the founder's name is matched by digest, which keeps
+its spelling out of the source (a short name's digest is guessable, so it hides the literal,
+not the name). The copy leaves out the time-ledger section, the vault-memory gotcha, the
+founder's timezone and name, and the deploy-after-merge section. It rewrites vibeOS paths as
+`chiibitsu/vibeOS:<path>` locators, which a consuming repo's reference gate does not try to
+resolve; it names the real `init` command where vibeOS's template says "gates init"; it
+names the consuming repo's spec folder without citing it as a path that already exists; it
+tells a session that the callers' SHAs are already set; and it adds a vibeOS pointer line to each
+file's region, which sends a session that can read vibeOS to that repo's rules and keeps
+the `init` steps as this copy's own. `gates_init.py` lists exactly which shapes the checks
+match: `owner/repo` locators in five positions against an allowlist (a backticked or
+`x/y:` path whose first segment is one of seventeen in-repo directory names is taken as a
+path, not a locator), every time zone name
+in `init/tznames.txt` (vendored public data) except the bare words UTC and GMT, UTC offsets,
+the name, the ledger heading and the vault lead. They do not catch an unbackticked
+`acme/widget` in prose, a zone name or abbreviation the vendored list does not hold, or any
+other person's or client's name, so reading the derived diff for those is part of every
+release. `init/release/PROTOCOL` declares the version and the vibeOS commit it came from.
+`init/release/session-links-edited-ci.yml` is vibeOS's `chiibitsu/vibeOS:templates/session-links-edited-ci.yml`
+as it stands: it names no private repo or person and carries no pin, so derive passes it through, after reading
+the two blocks that make it do its job: `on:` must be `pull_request` with `types: [edited]` and nothing else,
+and `permissions:` must be `contents: read` and nothing else (any other form is refused, not guessed at; a comment never ends a block, as in YAML). vibeOS keeps
+its job as a second copy of the Tier 1 caller's `session-links:` job and says nothing checks that they match, so
+derive does: it refuses a pair that differs in anything but the job's name, or whose two names are the same.
+
 ## How to call it
 
 This snippet carries `<sha-from-the-releases-table>` rather than a real hash, and that is the
@@ -144,7 +321,8 @@ hesitation while a placeholder cannot be. `caller-template.yml` ships a real SHA
 to run; this prose does not.
 
 Copy `caller-template.yml` into your repo as `.github/workflows/gates.yml`. It ships a real
-SHA rather than a placeholder, and that SHA is the **previous** release. Replace **all three**
+SHA rather than a placeholder, and that SHA is whichever release the file was last moved to
+(the previous one inside a tagged release, the latest one on `main` between releases). Replace **all three**
 occurrences with the one you want from the Releases table below — the `gates:` `uses:` ref,
 the `gates_ref:` under it, and the `review:` `uses:` ref. The first two must stay identical to
 each other: a reusable workflow cannot discover its own commit, so the ref it runs from has to
@@ -157,9 +335,9 @@ instructions.
 on: [pull_request, push]
 jobs:
   gates:
-    uses: Chiibitsu-Labs/gates/.github/workflows/gates.yml@<sha-from-the-releases-table>  # v1.2.2
+    uses: Chiibitsu-Labs/gates/.github/workflows/gates.yml@<sha-from-the-releases-table>  # v1.3.1
     with:
-      gates_ref: <sha-from-the-releases-table> # v1.2.2
+      gates_ref: <sha-from-the-releases-table> # v1.3.1
 
   # The draft-stage reviewer. Needs a repository secret CLAUDE_CODE_OAUTH_TOKEN, and the
   # permissions block because a called workflow can only narrow the caller's token, never
@@ -170,7 +348,7 @@ jobs:
       pull-requests: write
       issues: read
       id-token: write
-    uses: Chiibitsu-Labs/gates/.github/workflows/review.yml@<sha-from-the-releases-table> # v1.2.2
+    uses: Chiibitsu-Labs/gates/.github/workflows/review.yml@<sha-from-the-releases-table> # v1.3.1
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
@@ -258,7 +436,7 @@ Five live in the repo being checked. The sixth belongs to the template, not here
 
 ## Releases
 
-The Commit column names a **tag** for the current release and a SHA for superseded ones, and that asymmetry is forced: the table lives in the commit being tagged, so it cannot contain that commit's own hash. Resolve the tag — `git rev-list -n1 v1.2.2` — and pin the SHA you get. Pin a SHA, never a tag: a tag is a movable name, and this table exists because names have been wrong here before.
+The Commit column names a **tag** for the current release and a SHA for superseded ones, and that asymmetry is forced: the table lives in the commit being tagged, so it cannot contain that commit's own hash. Resolve the tag — `git rev-list -n1 v1.3.0` — and pin the SHA you get. Pin a SHA, never a tag: a tag is a movable name, and this table exists because names have been wrong here before.
 
 That rule applies to everything this repo pins, not only to itself, and the reviewer's action is the measured case. On 2026-09-08, `anthropics/claude-code-action` resolved as:
 
@@ -273,7 +451,10 @@ A release's `CITATION.cff` names its own version — that is the part that must 
 
 | Version | Commit | Use it? |
 |---|---|---|
-| **v1.2.2** | tag `v1.2.2` — resolve with `git rev-list -n1 v1.2.2`, or read it off the release page | **Yes — use this one.** The toolkit moved to `Chiibitsu-Labs/gates`; the workflow checks itself out under the new name, and every caller should name it there, because GitHub Actions does not follow a transfer redirect for `uses:`. Removes the unreleased `npm-audit` gate: dependency audit lives in `Chiibitsu-Labs/security-checks`, one home for security. Gates otherwise identical to v1.2.1. |
+| **v1.3.2** | tag `v1.3.2` — resolve with `git rev-list -n1 v1.3.2`, or read it off the release page | **Yes — use this one.** Same gates, reviewer and standing-orders check as v1.3.1; the change is in what `init` writes, re-derived from vibeOS at protocol v8.2. (1) `init` writes an eighth file, `session-links-edited.yml` in the repo's workflows directory, where none exists: the "no session link" check re-run when a PR's title or description is edited, which Tier 1's own `pull_request` triggers do not see. It is written only if absent and never rewritten, it has no concurrency group (a group with cancel-in-progress let a quick second edit cancel the run that had seen a link), and `derive` refuses a copy whose `session-links` job differs from Tier 1's. (2) Project gates: no `package.json` and none ever in history skips green, out loud; a repo that deleted its manifest is red, not a skip, on every event, including a branch-deletion run (GitHub runs it on the default tip, which is judged like any push). The detector fetches only the checked-out commit's history. (3) The draft-review caller also fires when a ready PR is turned back to draft. Both the deletion run and the missing concurrency group are now toolkit selftest cases. **A pin bump alone does not bring these to a repo that already has callers:** `init` changes only the pin lines of existing callers, so an existing repo's `tier1.yml` keeps its old `project:` job until it is regenerated from this release or edited by hand, while the edited-PR caller is added by running `init`. The first pull request of a repo `init` has just been run in is clean except for the review caller's `UNKNOWN [review] no REVIEW.md at the base revision`, which is by design (see "A brand-new repo"). |
+| v1.3.1 | `de75c41` | **Usable, and superseded by v1.3.2** — same gates, reviewer, `gates init` and standing-orders check as v1.3.0; the change is in the Tier 1 caller that `init` writes (`init/release/tier1-ci.yml`), re-derived from vibeOS `templates/tier1-ci.yml`: its `project:` job ("Project gates") skips its Node steps out loud, with a notice and a step summary, when the repo has no `package.json` at its root, instead of going red on a missing `.nvmrc`. A repo with a `package.json` runs every step as before. That skip is green and gates nothing, so it is not a pass for any stack. **It reaches a repo through a caller `init` writes, not through a pin bump:** `init` changes only the pin lines of a caller that already exists (see "Callers that already exist"), so a repo whose caller was written by v1.3.0 keeps the old `project:` job until its caller is regenerated from this release or the steps are edited in by hand. The protocol version is unchanged (v8.2); the vault-gotcha citation change in the same vibeOS head does not appear in the team-safe copy, which leaves that gotcha out. |
+| v1.3.0 | `3e31679` | **Usable, and superseded by v1.3.1** — same gates; the `project:` job of the caller it writes goes red on a repo with no `package.json`. Adds `gates init`, the team-safe copy of the standing orders in `init/release/` (protocol v8.2), and a new Tier 1 step, the standing-orders check, red when a repo's `CLAUDE.md`, `AGENTS.md` or `REVIEW.md` marker is behind or ahead of the release it pins, or when its toolkit pins are missing, not in `init`'s form, unpaired, or disagree with each other (it does not compare a pin with the release itself). The gates under `gates/` and the reviewer are unchanged from v1.2.2. **Adopting it turns a repo red until `init` has run in it from this release**, in the same PR as the pin bump; a repo whose standing-orders files have no template-owned region, or that reads them live, cannot adopt it yet and stays on v1.2.2 (see "Standing orders"). This repo itself is exempt from that one check, and says so on every run. |
+| v1.2.2 | `4d8a87e` | **Usable, and superseded by v1.3.0** — same gates, no `gates init` and no standing-orders check; the release for a repo that cannot adopt v1.3.0 yet. The toolkit moved to `Chiibitsu-Labs/gates`; the workflow checks itself out under the new name, and every caller should name it there, because GitHub Actions does not follow a transfer redirect for `uses:`. Removes the unreleased `npm-audit` gate: dependency audit lives in `Chiibitsu-Labs/security-checks`, one home for security. Gates otherwise identical to v1.2.1. |
 | v1.2.1 | `a0437c5` | **Usable, and superseded by v1.2.2** — same gates and reviewer. Its workflow checks the toolkit out as `chiibitsu/gates`, the name before the move to the Chiibitsu-Labs org. Fixes three defects in `service-role.sh` that v1.1.0 and v1.2.0 both shipped, each reproduced before the fix and each carrying a fixture: an ordinary circular import **did not terminate** (a hang, which reports nothing at all); one file reached by two spellings was counted twice, printing two findings each claiming "1 request-path module(s)"; and a multi-line `await import(` was a **false green** — `ok`, exit 0, over a page reaching `SUPABASE_SERVICE_ROLE_KEY`. Also fixes a concurrency key in `review.yml` that collapsed on non-PR events. Carries v1.0.2's known false green in `actions-sha-pinned.sh`, described below. |
 | v1.2.0 | `44f6125` | **Do not use.** Its `service-role.sh` is byte-identical to v1.1.0's and carries all three defects listed under v1.2.1 — including a false green on a multi-line dynamic import and a walk that does not terminate on a circular one. The reviewer it adds is sound; the gate underneath it is not. Move to v1.2.1. |
 | v1.1.0 | `7832ea6` | **Do not use** — same three `service-role.sh` defects as v1.2.0, described in the v1.2.1 row. Six gates, no reviewer. Added `service-role.sh`, the UNKNOWN outcome, and `gates/MANIFEST.txt` with a both-directions check against the `gates/` directory. Adopting it can turn a consumer red on code that was green under v1.0.4, because `service-role.sh` did not exist to check it; that is a finding, not a regression. |
@@ -285,17 +466,62 @@ A release's `CITATION.cff` names its own version — that is the part that must 
 
 ### Cutting a release
 
-1. In the release pull request, set `version` and `date-released` in `CITATION.cff`, add a
-   `## vX.Y.Z (date): Headline` section at the top of `CHANGELOG.md` answering its four questions, and
-   add the row to the table above. `./selftest.sh` is red until the notes exist.
-2. Merge it, then tag the merged commit: `git tag -a vX.Y.Z -m vX.Y.Z <sha> && git push origin vX.Y.Z`.
-3. `.github/workflows/release.yml` creates the GitHub release from that section and adds the
-   commit SHA to pin. It refuses to publish if `CITATION.cff` does not name the tag.
+In this order, in one sitting:
 
-To rewrite the notes of a release that already exists, run the `release` workflow by hand
-from the Actions tab with its tag.
+1. Set `CITATION.cff`'s `version` and `date-released` to the new release, before anything is
+   tagged (the v1.0.3 row says why), and add its `## vX.Y.Z (YYYY-MM-DD): Headline` section at
+   the top of `CHANGELOG.md`, answering its four questions. `./selftest.sh` is red until the
+   notes exist.
+2. **Re-derive the team-safe copy** from vibeOS's published head: fetch, check out
+   `origin/main`, then `python3 init/gates_init.py derive <that checkout>`. It refuses a
+   checkout that is not clean, not from `chiibitsu/vibeOS`, or not at `origin/main`, and it
+   fails rather than guess when a template moved under one of its edits; fix the edit, never
+   the check. It also refuses vibeOS templates whose two copies of the `session-links:` job
+   (the Tier 1 caller's and the edited-PR caller's) have drifted apart: fix both in vibeOS, in
+   one commit. It labels the callers' pins with step 1's version. Read the diff of
+   `init/release/` for anything the shape checks cannot see (people's and clients' names,
+   products), and confirm `PROTOCOL` names the version `chiibitsu/vibeOS:docs/02` declares.
+3. Run `./selftest.sh .` and `python3 init/gates_init.py --selftest`; merge; tag the merged
+   commit (`git tag -a vX.Y.Z -m vX.Y.Z <sha> && git push origin vX.Y.Z`); add the row below.
+   Pushing the tag runs `.github/workflows/release.yml`, which creates the GitHub release from
+   that `CHANGELOG.md` section and adds the commit SHA to pin. It refuses to publish if
+   `CITATION.cff` does not name the tag. To rewrite an existing release's notes, run the
+   `release` workflow by hand from the Actions tab with its tag.
+4. **There is no template repo to re-instantiate** (the founder's ruling, 2026-11-25: no blank
+   template; a new repo is made empty and `init` is run in it). Every repo moves when a
+   session runs `init` from the new release, at the SHA the founder states for the bump (the
+   standing orders a repo carries allow no other source: never a tag name); until then its
+   pin, and so its check, is unchanged. "Red when stale" means stale against the pinned
+   release, never against vibeOS's head. The Next.js app template reads the standing orders
+   live, which this release's `init` does not handle; it stays on its current pin until the
+   slice that adds that.
+5. **Move `caller-smoke.yml`'s pin, and the three pins in `caller-template.yml`,** to the new
+   release in a follow-up PR, and
+   only to a release that carries the exemption: one that carries the check without it is
+   red here. From that release on the standing-orders check does not run over this repo: the
+   founder ruled it exempt
+   (2026-11-24), and `gates.yml` says so on every run (see "Standing orders" above). The
+   exemption first ran in CI on the bump to v1.3.0 (2026-11-25). On every later bump, read
+   the gates job's log for the `EXEMPT [standing-orders]` line all the same: its absence
+   means the check ran over this repo, or did not run at all.
 
 ## Known gaps
+
+**`gates init` and the standing-orders check read workflows line by line, not as YAML.** Two
+shapes follow from that, and both apply to the security caller too:
+
+- A line in exactly the accepted form inside a multi-line scalar (a `run: |` script that
+  prints a `uses:` line, say, or a quoted string that runs over several lines) is
+  indistinguishable from a real call or `gates_ref`: init would move it and the check would
+  count it, and pair it. The same holds for such lines under a key that is not a job (a
+  matrix entry, say).
+- A call or a `gates_ref` key spelled with YAML's own escapes or structure, so that the
+  toolkit's path or the key does not appear on the line as text (`.github\/workflows`,
+  `"gates\x5fref"`, a double-quoted line continuation, an explicit `? gates_ref` key), is
+  not detected at all: init would write callers beside it and the check would not count it.
+
+Every spelling that does carry the path or the key as text is detected and, unless it is the
+accepted form, refused.
 
 Stated rather than papered over. Most are inherited from `check_secrets.py`'s own
 header, which is the honest account of what that scanner does not do.
