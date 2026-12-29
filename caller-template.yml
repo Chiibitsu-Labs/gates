@@ -36,16 +36,16 @@ jobs:
   # release the pin below names, so the block is live. A comment kept past the expiry of its
   # own reason is how a file starts lying quietly.
   #
-  # It needs a repository secret CLAUDE_CODE_OAUTH_TOKEN, from `claude setup-token`. Without
-  # it the job fails loudly rather than reviewing nothing.
+  # It needs a repository secret CLAUDE_CODE_OAUTH_TOKEN, from `claude setup-token`. From v1.3.3
+  # a repo without it gets a skipped review and a NOT REVIEWED comment, never a pass; before
+  # that, the job was red on every draft.
   #
   # It runs ONLY while the pull request is a draft. On a ready PR the job reports `skipped`,
   # which is an absence, not a pass — account for it before flipping, as AGENTS.md says.
   #
   # From v1.2.1 it also skips on pull requests FROM FORKS, and the pin below is later than
-  # that. A fork PR gets no repository secrets, so the token expression is empty against a
-  # `required: true` declaration and the job would be red for a reason having nothing to do
-  # with the code. A pin older than v1.2.1 on this line loses the skip.
+  # that. A fork PR gets no repository secrets, so the job would be red for a reason having nothing
+  # to do with the code. A pin older than v1.2.1 on this line loses the skip.
   #
   # ONE SHA in this block, on the `uses:` line. The line under `secrets:` is a token mapping.
   review:

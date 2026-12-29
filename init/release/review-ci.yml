@@ -30,7 +30,8 @@
 #      a PR cannot rewrite the bar it is judged by — and reports UNKNOWN and exits 1 when
 #      it is missing. Without the file every draft PR is red.
 #   3. Set the CLAUDE_CODE_OAUTH_TOKEN repository secret (`claude setup-token`). Without it
-#      the job fails loudly rather than reviewing nothing.
+#      nothing is reviewed: from gates v1.3.3 the job is skipped and a comment says NOT
+#      REVIEWED; before that, it was red on every draft.
 #   4. Check which vendor implements in this repo. This file wires a Claude draft reviewer,
 #      which is right only where Claude is the builder — docs/06's PR-gate reviewer row says
 #      what an OpenAI-implemented repo wires instead. That is one action, and the finisher is
@@ -114,6 +115,6 @@ jobs:
       pull-requests: write
       issues: read
       id-token: write
-    uses: Chiibitsu-Labs/gates/.github/workflows/review.yml@4d8a87ef4023cdcaf3ac79620f9718c5be09ffa4 # v1.3.2
+    uses: Chiibitsu-Labs/gates/.github/workflows/review.yml@4d8a87ef4023cdcaf3ac79620f9718c5be09ffa4 # v1.3.3
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
