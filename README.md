@@ -166,7 +166,9 @@ there:
 
 - The repo needs one commit on its default branch first, or the pull request has no base. A
   README is enough.
-- The review caller reports `UNKNOWN [review] no REVIEW.md at the base revision` and fails.
+- With no `CLAUDE_CODE_OAUTH_TOKEN` secret, the review is skipped and a comment says NOT
+  REVIEWED (from v1.3.3). With the secret, the review caller reports
+  `UNKNOWN [review] no REVIEW.md at the base revision` and fails.
   The reviewer reads its policy from the base revision, never from the pull request, and the
   base of a repo's first pull request cannot hold one yet. It runs from the second pull
   request on. The reviewer is never a required check. Measured 2026-11-27 on a test repo:
