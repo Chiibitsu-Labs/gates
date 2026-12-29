@@ -1,0 +1,12 @@
+name: tmp-review-smoke
+# TEMPORARY: runs this branch's review.yml with no token, once, then is removed before merge.
+on:
+  pull_request:
+jobs:
+  review:
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      id-token: write
+    uses: ./.github/workflows/review.yml
