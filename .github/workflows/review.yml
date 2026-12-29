@@ -12,7 +12,8 @@ name: review
 # a review is cheap to act on, and this repo has already been bitten by the opposite arrangement
 # — a security lane guarded on `draft == false` produced NO CHECK AT ALL on every draft PR, and
 # a missing check leaves no mark to notice. Here the absence is deliberate and stated: on a
-# ready PR this job reports `skipped`, which is not a pass and is not claimed as one.
+# ready PR this job reports `skipped`, which is not a pass and is not claimed as one. The same
+# goes for a repo with no review token: skipped, plus a comment saying NOT REVIEWED.
 #
 # Every third-party action is pinned to a full commit SHA. The pin below is deliberately NOT the
 # SHA that `@v1` currently resolves to: `v1` is a moving pointer and, measured on 2026-09-08, it
@@ -23,9 +24,11 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: >-
-          OAuth token for a Claude subscription, from `claude setup-token`. Required: without it
-          the action cannot authenticate and the job fails loudly rather than reviewing nothing.
-        required: true
+          OAuth token for a Claude subscription, from `claude setup-token`. Without it no review
+          runs: the `Draft review` job reports `skipped` and the pull request gets a comment
+          saying it was NOT reviewed. Optional here so that a repo that has not set it is told
+          that, instead of being red on every draft for a reason unrelated to its code.
+        required: false
 
 # As in the documented review example: the action authenticates as the Claude GitHub App for its
 # own inline comments, so it does not need write here. `pull-requests: write` is for the tally
@@ -49,8 +52,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  review:
-    name: Draft review
+  # IS THERE A TOKEN TO REVIEW WITH? A job of its own because `if:` on a job cannot read a
+  # secret, and because the answer has to reach the check list: when there is no token the
+  # `Draft review` job below is `skipped`, never green. A step-level skip inside that job would
+  # have left it green, which is a review that did not happen looking like one that passed.
+  #
+  # This job IS green when the token is missing, so its name says what it is not. Its other half
+  # is the comment: one per pull request, kept up to date, saying NOT REVIEWED in words.
+  #
+  # Only a MISSING token skips. A token that is set and refused (expired, revoked) still ends
+  # UNKNOWN and red below, because that repo asked for a review and did not get one.
+  token:
+    name: Token check (not a review)
     # DRAFT, AND NOT FROM A FORK. The second half is about what a secret is worth on each
     # trigger, and it was raised as an exfiltration risk — "a PR can rewrite the caller job and
     # read CLAUDE_CODE_OAUTH_TOKEN". The load-bearing distinction is the trigger word: the
@@ -60,9 +73,8 @@ jobs:
     # trigger was ever holding. So the risk as stated does not hold here.
     #
     # What DOES hold is duller and still worth the line: on a fork PR the secret expression
-    # resolves to empty while `review.yml` declares it `required: true`, so the reviewer is red
-    # on every fork PR for a reason having nothing to do with the code — the same shape as the
-    # 403 the `permissions:` note in caller-template.yml exists to prevent. Skipping is the
+    # resolves to empty, and so would the comment's write access: the "no token" message below
+    # would blame the repo's settings for something that is true of every fork. Skipping is the
     # honest outcome: as with a ready PR, `skipped` is an ABSENCE and is not claimed as a pass.
     #
     # This is reasoned from GitHub's documented trigger semantics, not measured: a fork PR
@@ -72,7 +84,71 @@ jobs:
       github.event.pull_request.draft == true
       && github.event.pull_request.head.repo.fork == false
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+      issues: read
+    outputs:
+      present: ${{ steps.look.outputs.present }}
+    steps:
+      - name: Look for the review token
+        id: look
+        env:
+          REVIEW_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Whitespace only counts as missing: a blank paste is not a token.
+          if [ -n "${REVIEW_TOKEN//[[:space:]]/}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "review token found; the Draft review job runs next"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "no review token; the Draft review job will be skipped"
+          fi
+
+      - name: Say that nothing was reviewed
+        if: steps.look.outputs.present == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          marker='<!-- gates:draft-review-no-token -->'
+          line="NOT REVIEWED ${HEAD_SHA:0:7}: draft review skipped, because this repo has no CLAUDE_CODE_OAUTH_TOKEN secret. This is not a pass."
+          fix="To turn it on: run \`claude setup-token\`, then \`gh secret set CLAUDE_CODE_OAUTH_TOKEN -R $REPO\` and paste the token when it asks."
+          echo "SKIPPED [review] $line"
+          echo "::warning title=NOT REVIEWED::$line"
+          printf '%s\n\n%s\n' "$line" "$fix" >> "$GITHUB_STEP_SUMMARY"
+          body="$(printf '%s\n%s\n\n%s' "$marker" "$line" "$fix")"
+          # ONE comment per pull request, edited on each push. Only a comment this workflow's own
+          # bot wrote is edited: anyone can paste the marker into theirs.
+          # A comment that cannot be posted is a warning, not a failure: the skip already shows
+          # in the check list and in this run's summary.
+          say() {
+            local id
+            id="$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
+              --jq ".[] | select(.user.login == \"github-actions[bot]\") | select(.body | startswith(\"$marker\")) | .id")" || return 1
+            id="${id%%$'\n'*}"
+            if [ -n "$id" ]; then
+              gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null
+            else
+              gh api "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null
+            fi
+          }
+          if ! say; then
+            echo "::warning title=review::could not post the NOT REVIEWED comment (see the error above); the skip stands"
+          fi
+
+  review:
+    name: Draft review
+    # The draft and fork guard is on `token`; when that job is skipped, this one is too.
+    needs: token
+    if: needs.token.outputs.present == 'true'
+    runs-on: ubuntu-latest
+    # Above the review step's own 20, so a review that runs out of time still gets its tally.
+    timeout-minutes: 25
     steps:
       - name: Checkout the pull request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -118,6 +194,7 @@ jobs:
       - name: Review the diff against the base policy
         id: review
         continue-on-error: true
+        timeout-minutes: 20
         uses: anthropics/claude-code-action@ef7878a0506921197f7f9cd8a6c8dc7b11497021 # v1.0.217
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -148,9 +225,16 @@ jobs:
                to the file `.review-findings-count` in the repository root. Write `0` if you
                posted none. The workflow reads that file to post the run's tally, so a run that
                does not write it is reported as UNKNOWN rather than as clean.
+          # 60 TURNS, FROM REAL RUNS (read 2026-12-29, every run in the nine repos that call this).
+          # Nine reviews ran to an end under the old limit of 30. Six passed, at 19, 20, 23, 25, 29
+          # and 30 turns. Two were cut off at the limit, so what they needed is unknown. One
+          # finished at 39 turns with "0 findings" and was still red, because the action fails a
+          # finished run that went past the limit. 60 is about one and a half times the longest
+          # finished review. The limit is a stop for a runaway, not a budget: a run ends when the
+          # review is done. The slowest of the nine took 9 minutes, and the step stops at 20.
           claude_args: |
             --model claude-sonnet-5
-            --max-turns 30
+            --max-turns 60
             --allowedTools "Read,Grep,Glob,Write,Bash(git diff:*),Bash(git log:*),Bash(git show:*),mcp__github_inline_comment__create_inline_comment"
 
       # ALWAYS, and deliberately not the model's job. The tally is the one thing a reader uses to
